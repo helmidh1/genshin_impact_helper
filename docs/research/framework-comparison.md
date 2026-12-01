@@ -1,0 +1,130 @@
+# Framework Comparison: Astro (+ Islands) vs. SvelteKit, SolidStart, and Vite + Hono
+
+**Ticket:** [#2 — Research: Compare Astro (+ islands) vs. lightweight reactive frameworks](https://github.com/helmidh1/genshin_impact_helper/issues/2)  
+**Parent Map:** [#1 — Wayfinder: Ground-up lightweight recreation of Teyvat Strategist](https://github.com/helmidh1/genshin_impact_helper/issues/1)  
+**Date:** 2026-12-01
+
+---
+
+## Executive Summary & Recommendation
+
+For recreating **Teyvat Strategist**—a local-first, single-user interactive dashboard (`Overview/Directives`, `Showcase/Sync`, `Coach`) backed by `IndexedDB`/`localStorage` + JSON export/import, `.env.local` secrets (`GEMINI_API_KEY`, HoYoLAB cookies), and a thin stateless proxy/streaming API layer:
+
+1. **Best overall fit: SvelteKit (CSR shell via `ssr = false` + `+server.ts` endpoints) or Vite + Hono (Client SPA with SolidJS/Svelte/Preact + Hono RPC/SSE backend).**
+   - **SvelteKit** gives a unified full-stack Vite project with built-in server-only secret isolation (`$env/dynamic/private`, `*.server.ts` import guards), standard Web `Response` / `ReadableStream` endpoints (`+server.ts`), zero-hydration-mismatch CSR mode (`export const ssr = false`), native Svelte 5 `.svelte.ts` runes for shared client state without extra state libraries, and first-party adapters for Node, Bun (`adapter-bun`), and Cloudflare Workers (`adapter-cloudflare`).
+   - **Vite + Hono** is the leanest possible architecture if you want strict separation between a pure client-side Vite SPA (SolidJS, Svelte 5, or Preact) and a runtime-portable Hono API (`@hono/node-server`, Bun `Bun.serve`, Cloudflare Workers) with end-to-end typed RPC (`hc<AppType>`) and first-class SSE streaming (`streamSSE`).
+2. **Where Astro (+ islands) fits—and where it creates friction here:**
+   - Astro excels at content-centric MPAs where static HTML dominates and isolated widgets hydrate on demand (`client:load`, `client:visible`, `client:idle`) via [Islands Architecture](https://docs.astro.build/en/concepts/islands/).
+   - However, Teyvat Strategist is a **stateful, multi-tab interactive workbench** where `Overview`, `Showcase`, and `Coach` continuously share a large client-side `IndexedDB`/`localStorage` profile store, active party selection, and live resin/coach state. Using Astro forces a choice between:
+     - **Multi-page islands + Nano Stores**: full-page MPA navigations re-mount islands and re-hydrate client storage on every route unless `<ClientRouter />` (`transition:persist`) is enabled—which Astro's own [View Transitions docs](https://docs.astro.build/en/guides/view-transitions/) note requires manual script/state reinitialization and is increasingly discouraged in favor of native browser MPA transitions; or
+     - **One giant `client:only` SPA island**: works cleanly for shared state, but forfeits Astro's partial-hydration advantage while keeping Astro's MPA build/adapter and `astro check` overhead.
+3. **Where SolidStart (v2) fits:**
+   - [SolidStart v2](https://docs.solidjs.com/solid-start/v2) brings Vite's Environment API, Nitro v3 / Cloudflare Vite plugin support, `ssr: false` SPA mode, API routes, and `"use server"` functions. It shares Solid's fine-grained no-VDOM reactivity, but adds framework/serialization machinery (`"use server"` Seroval transport) that a pure Vite + Solid + Hono stack avoids when you only need thin stateless proxy routes.
+
+---
+
+## 1. Comparison Matrix
+
+| Dimension | **Astro + Client Islands** (Preact / Solid / Svelte + Nano Stores) | **SvelteKit** (Svelte 5 + `+server.ts`) | **SolidStart v2** (Solid + Nitro v3 / Vite Env API) | **Vite + Hono** (Solid / Svelte / Preact SPA + Hono) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Rendering / Hydration Model** | Partial/selective hydration (`client:load`, `idle`, `visible`, `only`) ([Astro Directives](https://docs.astro.build/en/reference/directives-reference/)) | Hybrid SSR/CSR per route; `export const ssr = false` turns root into pure CSR shell ([Page Options](https://svelte.dev/docs/kit/page-options)) | Streaming SSR default (`mode: "stream"`) or `ssr: false` SPA entrypoints; **no islands** (`experimental.islands: false` only) ([SolidStart Config](https://docs.solidjs.com/solid-start/v2/reference/config/solid-start)) | Pure client SPA via Vite + Hono API (`@hono/vite-dev-server` or `@cloudflare/vite-plugin`) ([Hono Vite Dev Server](https://github.com/honojs/vite-plugins/tree/main/packages/dev-server)) |
+| **Cross-Widget Shared State** | Framework Context does not cross islands; requires external module stores like [Nano Stores](https://github.com/nanostores/nanostores) or external signals ([Sharing State](https://docs.astro.build/en/recipes/sharing-state-islands/)) | Universal `.svelte.ts` runes (`$state`, `$derived`) shared directly across all components/routes ([Svelte Stores & Runes](https://svelte.dev/docs/svelte/stores)) | Module-level Solid `createStore` / signals shared across the whole client app ([Solid Stores](https://docs.solidjs.com/concepts/stores/)) | Native framework state (Solid `createStore`, Svelte `.svelte.ts` runes, or `@preact/signals`) shared across single client tree |
+| **IndexedDB / localStorage Safety** | Requires `client:only="<fw>"` or deferred browser guards to avoid SSR mismatch on `client:load` | `export const ssr = false` eliminates SSR hydration mismatches entirely; or `$app/env` `browser` guard ([`$app/env`](https://svelte.dev/docs/kit/$app-env)) | `ssr: false` swaps to SPA entrypoint with no server HTML mismatch ([SolidStart Config](https://docs.solidjs.com/solid-start/v2/reference/config/solid-start)) | Zero SSR hydration step in SPA mode; browser APIs available immediately on mount |
+| **Stateless Server Endpoints & Streaming** | `src/pages/api/*.ts` (`APIRoute`) returning Web `Response` / `ReadableStream`, plus typed `astro:actions` ([Endpoints](https://docs.astro.build/en/guides/endpoints/), [Actions](https://docs.astro.build/en/guides/actions/)) | `src/routes/api/**/+server.ts` (`RequestHandler`) returning Web `Response` / `ReadableStream` ([Routing](https://svelte.dev/docs/kit/routing)) | API routes (`GET`/`POST` with `APIEvent`) + `"use server"` functions (`/_server`) ([API Routes](https://docs.solidjs.com/solid-start/v2/building-your-application/api-routes)) | Native Hono routes + `stream()`, `streamText()`, `streamSSE()` + `hc<AppType>` RPC ([Hono Streaming](https://hono.dev/docs/helpers/streaming), [RPC](https://hono.dev/docs/guides/rpc)) |
+| **Secret Isolation (`.env.local`)** | Vite `.env*` + schema-validated `astro:env/server` vs `astro:env/client` ([Env Vars](https://docs.astro.build/en/guides/environment-variables/)) | Compile-time enforced `$env/static/private`, `$env/dynamic/private`, and `*.server.ts` / `server/` build-time leak error ([Server-only Modules](https://svelte.dev/docs/kit/server-only-modules)) | Server-only code stripped from client in `"use server"` & `APIEvent` handlers; Vite `.env*` rules ([Server Functions](https://docs.solidjs.com/building-apps/server-functions/)) | Strict project/entry separation: Hono server reads `process.env` / `c.env`; Vite client only exposes `VITE_*` ([Vite Env](https://vite.dev/guide/env-and-mode.html)) |
+| **Tailwind CSS v4** | First-party `@tailwindcss/vite` in `astro.config.*` ([Tailwind Astro Guide](https://tailwindcss.com/docs/installation/framework-guides/astro)) | First-party `@tailwindcss/vite` before `sveltekit()`; requires `@reference "tailwindcss";` inside Svelte `<style>` blocks ([Tailwind SvelteKit Guide](https://tailwindcss.com/docs/installation/framework-guides/sveltekit)) | First-party `@tailwindcss/vite` in `vite.config.ts` ([Tailwind SolidJS Guide](https://tailwindcss.com/docs/installation/framework-guides/solidjs)) | First-party `@tailwindcss/vite` in `vite.config.ts` ([Tailwind Vite Guide](https://tailwindcss.com/docs/installation/using-vite)) |
+| **TypeScript DX** | `astro/tsconfigs/strictest`; `astro dev` skips type-checking (needs `astro check`); multi-JSX requires `include` globs ([Astro TS](https://docs.astro.build/en/guides/typescript/)) | Auto-generated route `$types` (`PageProps`, `RequestHandler`) + `svelte-check` ([SvelteKit Types](https://svelte.dev/docs/kit/types)) | Standard `tsc` + `@solidjs/start/env` types; Vite transpile-only in dev ([SolidStart API Routes](https://docs.solidjs.com/solid-start/v1/building-your-application/api-routes)) | End-to-end API type safety with `hc<AppType>` + `zValidator` without codegen ([Hono RPC](https://hono.dev/docs/guides/rpc)) |
+| **Local Node/Bun & Personal Edge** | `@astrojs/node` (`standalone`/`middleware`), Bun compatible (`bun run`), `@astrojs/cloudflare` ([Node](https://docs.astro.build/en/guides/integrations-guide/node/), [Bun](https://docs.astro.build/en/recipes/bun/), [Cloudflare](https://docs.astro.build/en/guides/integrations-guide/cloudflare/)) | `@sveltejs/adapter-node`, `@sveltejs/adapter-bun` (Bun 1.4+ `Bun.serve`), `@sveltejs/adapter-cloudflare` ([Node](https://svelte.dev/docs/kit/adapter-node), [Bun](https://svelte.dev/docs/kit/adapter-bun), [Cloudflare](https://svelte.dev/docs/kit/adapter-cloudflare)) | Nitro v3 presets (`node_server`, `bun`, etc.) or `@cloudflare/vite-plugin` ([Deployment Plugins](https://docs.solidjs.com/solid-start/v2/guides/deployment-plugins)) | Same `Hono` `fetch` handler runs on `@hono/node-server`, Bun (`Bun.serve`), and Cloudflare Workers ([Node](https://hono.dev/docs/getting-started/nodejs), [Bun](https://hono.dev/docs/getting-started/bun), [CF Workers](https://hono.dev/docs/getting-started/cloudflare-workers)) |
+
+---
+
+## 2. Detailed Evaluation by Dimension
+
+### 2.1 Island Hydration & Cross-Island Shared Reactive State
+
+Teyvat Strategist persists traveler profiles, daily directives, active party setups, strategy responses, and chat history in browser storage (`localStorage` today, moving toward `IndexedDB` + `localStorage` with JSON export/import backup), while sharing that reactive state across `Overview`, `Showcase`, and `Coach` views ([Issue #1](https://github.com/helmidh1/genshin_impact_helper/issues/1)).
+
+- **Astro (+ client islands)**:
+  - Astro components (`.astro`) compile to zero-JS static HTML, and framework components only ship JS when tagged with `client:load`, `client:idle`, `client:visible`, `client:media`, or `client:only="<framework>"` ([Astro Islands](https://docs.astro.build/en/concepts/islands/), [Template Directives](https://docs.astro.build/en/reference/directives-reference/)). If two or more islands on a page use the same UI framework, Astro deduplicates the framework runtime so it is sent once ([Front-end Frameworks](https://docs.astro.build/en/guides/framework-components/)).
+  - Because each island hydrates as an isolated root, framework Context providers (e.g., Preact/Solid Context) cannot wrap multiple Astro islands. Astro's official documentation recommends [Nano Stores](https://github.com/nanostores/nanostores) (`nanostores`, 351–844 bytes minified and brotlied, zero dependencies) or module-level Svelte stores / Solid signals ([Share State Between Islands](https://docs.astro.build/en/recipes/sharing-state-islands/)).
+  - **Hydration & navigation trade-off**: All `client:*` directives except `client:only` render HTML on the server first. Any island reading `IndexedDB` or `localStorage` during render must either use `client:only` (losing SSR HTML for that widget) or defer storage reads until after mount. Furthermore, Astro defaults to multi-page navigation (full reloads reset in-memory JS stores and re-read `IndexedDB` per route). Preserving live in-memory state across tab routes requires either enabling `<ClientRouter />` with `transition:persist`—which Astro's docs warn requires manually reinitializing scripts/state and is becoming superseded by native cross-document View Transitions ([View Transitions](https://docs.astro.build/en/guides/view-transitions/))—or rendering the whole dashboard inside a single large island, which negates islands architecture.
+- **SvelteKit**:
+  - Svelte 5 runes (`$state`, `$derived`) work inside plain `.svelte.ts` modules outside components, providing fine-grained, deeply proxied reactive state without an external store library ([Svelte `$state`](https://svelte.dev/docs/svelte/$state), [Svelte Stores](https://svelte.dev/docs/svelte/stores)).
+  - Setting `export const ssr = false` in `src/routes/+layout.ts` turns the UI into a client-side SPA shell while keeping `+server.ts` routes running on the server ([SvelteKit Page Options](https://svelte.dev/docs/kit/page-options)). This completely eliminates SSR-vs-`IndexedDB`/`localStorage` hydration mismatches (removing workarounds like React `useSyncExternalStore` server snapshots and `useHasMounted` hooks), while preserving shared `.svelte.ts` state across all tabs/routes.
+- **SolidStart v2**:
+  - Solid's [`createStore`](https://docs.solidjs.com/concepts/stores/) creates lazy, property-level proxy tracking with draft-style updates and no Virtual DOM, and Solid 2.0 integrates async reads directly into the reactive graph ([Solid Homepage](https://www.solidjs.com/)).
+  - SolidStart v2 explicitly does **not** support islands (`experimental.islands` only accepts `false`), instead offering `ssr: false` to swap server/client entrypoints to an SPA shell while keeping file routing and server functions ([`solidStart` Config](https://docs.solidjs.com/solid-start/v2/reference/config/solid-start)).
+- **Vite + Hono**:
+  - The frontend is a standard Vite SPA (using SolidJS, Svelte 5, or Preact + `@preact/signals`). Browser storage (`IndexedDB` / `localStorage`) and JSON export/import initialize directly on client boot with zero SSR hydration boundary, and module-level signals/stores (`createStore`, `$state`, or `signal()`) are shared natively across every tab and widget.
+
+---
+
+### 2.2 Stateless Server Endpoints, Secrets, and Streaming Support
+
+Teyvat Strategist's backend layer is intentionally thin and stateless:
+1. **Enka.Network TTL proxy** (`/api/enka/[uid]`): validates UIDs, fetches upstream JSON, normalizes DTOs, and caches responses in memory per TTL.
+2. **HoYoLAB cookie proxy** (`/api/hoyolab`, `/api/hoyolab/checkin`): injects server-side cookies from `.env.local` and forwards Battle Chronicle / check-in requests.
+3. **Gemini API proxy** (`/api/coach`): uses `@google/genai` (`generateContentStream` / `interactions` with structured JSON schemas) and falls back to pure TS heuristics (`CoachEngine`) when `GEMINI_API_KEY` is absent or upstream fails.
+
+All four stacks support standard Web `Request` / `Response` and `ReadableStream` for SSE/chunked Gemini streaming, and Vite loads `.env` / `.env.local` automatically in development ([Vite Env & Modes](https://vite.dev/guide/env-and-mode.html)):
+
+- **Astro**:
+  - Server endpoints (`src/pages/api/*.ts`, marked `export const prerender = false` or configured with `output: 'server'`) export typed `GET`/`POST` handlers (`APIRoute`) returning standard Web `Response` objects, including `ReadableStream` for streaming ([Astro Endpoints](https://docs.astro.build/en/guides/endpoints/), [On-demand Rendering](https://docs.astro.build/en/guides/on-demand-rendering/)). [Astro Actions](https://docs.astro.build/en/guides/actions/) add Zod-validated RPC endpoints (`astro:actions`), though raw `Response` streaming still uses standard endpoints.
+  - `astro:env` provides schema-validated separation between `astro:env/server` (secrets never bundled to client) and `astro:env/client` ([Astro Env Vars](https://docs.astro.build/en/guides/environment-variables/)).
+- **SvelteKit**:
+  - `+server.ts` files export `GET`/`POST` `RequestHandler` functions returning Web `Response` objects, explicitly supporting `ReadableStream` for SSE and large/chunked responses ([SvelteKit Routing](https://svelte.dev/docs/kit/routing)).
+  - **Strongest static secret-leak guard**: importing `$env/static/private`, `$env/dynamic/private`, `*.server.ts`, or files inside a `server/` folder from any client-reachable import chain triggers an immediate build/dev error ([Server-only Modules](https://svelte.dev/docs/kit/server-only-modules)).
+  - In production with `adapter-node`, `.env` files are not auto-loaded; Node must be started with `node --env-file=.env build` (or `.env.local`) ([SvelteKit `adapter-node`](https://svelte.dev/docs/kit/adapter-node)).
+- **SolidStart v2**:
+  - API routes in `src/routes/api/*.ts` export HTTP verb handlers receiving `APIEvent` (`request`, `params`, `locals`, `nativeEvent` from H3) and returning `Response` or JSON ([SolidStart v2 API Routes](https://docs.solidjs.com/solid-start/v2/building-your-application/api-routes)).
+  - `"use server"` functions strip server imports from the client bundle and dispatch through `/_server` via Seroval (`serialization: { mode: "json" }` default for strict CSP) ([SolidStart Server Functions](https://docs.solidjs.com/building-apps/server-functions/), [`solidStart` Config](https://docs.solidjs.com/solid-start/v2/reference/config/solid-start)). This is great for typed data mutations, though plain `Response`/`ReadableStream` API routes are cleaner for SSE streaming from `@google/genai`.
+- **Vite + Hono**:
+  - Hono's `hono/streaming` helper provides ergonomic `stream()`, `streamText()`, and `streamSSE()` (`stream.writeSSE()`, `stream.onAbort()`, `stream.pipe()`) directly on `Context` ([Hono Streaming Helper](https://hono.dev/docs/helpers/streaming)). Note: Hono's docs flag that on Cloudflare Workers/Wrangler, streaming responses may require `c.header('Content-Encoding', 'Identity')` to avoid buffering/compression interference ([Hono Streaming Helper](https://hono.dev/docs/helpers/streaming)).
+  - Combined with `@hono/zod-validator` and `hc<AppType>`, client calls to `/api/coach` or `/api/enka/:uid` are type-checked end-to-end against server input schemas and JSON status/payload outputs without codegen ([Hono RPC](https://hono.dev/docs/guides/rpc)).
+- **Gemini SDK note**: `@google/genai` supports `generateContentStream` (`streamGenerateContent` SSE) alongside structured JSON Schema/Zod outputs, and v2.29.1+ supports automatic stream continuation ([Gemini Text Generation](https://ai.google.dev/gemini-api/docs/generate-content/text-generation), [Structured Output](https://ai.google.dev/gemini-api/docs/generate-content/structured-output), [Long Decode](https://ai.google.dev/gemini-api/docs/generate-content/long-decode)).
+
+---
+
+### 2.3 Tailwind CSS v4, TypeScript DX, Bundle Weight, and Dev Speed
+
+- **Tailwind CSS v4**:
+  - Tailwind v4's rewritten engine reports full builds up to 5x faster and incremental builds over 100x faster (measured in microseconds), with CSS-first `@import "tailwindcss";` configuration and automatic template scanning via `@tailwindcss/vite` ([Tailwind CSS v4.0](https://tailwindcss.com/blog/tailwindcss-v4), [Tailwind Vite Guide](https://tailwindcss.com/docs/installation/using-vite)).
+  - All four stacks integrate `@tailwindcss/vite` directly in their Vite config. One SvelteKit-specific detail: if you use Tailwind theme/utility helpers inside a Svelte component's scoped `<style>` block (rather than utility classes in markup), Tailwind v4 requires `@reference "tailwindcss";` in that `<style>` block ([Tailwind SvelteKit Guide](https://tailwindcss.com/docs/installation/framework-guides/sveltekit)).
+- **Strict TypeScript DX**:
+  - **Astro**: Offers `astro/tsconfigs/strictest`, but `astro dev` does not run type checking—you must run `astro check` separately ([Astro TypeScript](https://docs.astro.build/en/guides/typescript/)). Mixing multiple JSX frameworks (e.g., Preact + Solid) in one Astro repo requires configuring `include` arrays per integration and managing conflicting `jsxImportSource` settings ([`@astrojs/solid-js`](https://docs.astro.build/en/guides/integrations-guide/solid-js/)).
+  - **SvelteKit**: Auto-generates route-specific `.svelte-kit/types/**/$types.d.ts` files (`PageProps`, `RequestHandler`), giving immediate type safety between `+server.ts` / `load` and components ([SvelteKit Types](https://svelte.dev/docs/kit/types)).
+  - **SolidStart v2**: Standard `tsconfig.json` with `@solidjs/start/env` and typed `APIEvent` / `"use server"` stubs.
+  - **Vite + Hono**: Pure `.ts`/`.tsx` modules with zero meta-framework codegen (`$types` or `.astro/types.d.ts`). Hono's `hc<AppType>` requires `"strict": true` in `tsconfig.json` and chained route definitions for inference ([Hono RPC](https://hono.dev/docs/guides/rpc), [Hono Best Practices](https://hono.dev/docs/guides/best-practices)).
+- **Client Runtime Footprint**:
+  - All four options avoid React's virtual DOM runtime weight (`react` + `react-dom` + Next.js client router).
+  - Preact advertises a **3 kB** Virtual DOM runtime (`preact/compat` optional) ([Preact](https://preactjs.com/)); Nano Stores adds **351–844 bytes** (minified + brotlied) ([Nano Stores](https://github.com/nanostores/nanostores)); Solid compiles JSX to direct DOM instructions with **no Virtual DOM** ([Solid](https://www.solidjs.com/)); Svelte 5 compiles templates and runes (`$state`) directly to imperative DOM updates.
+  - Astro ships the least JS on content pages by leaving static regions unhydrated, whereas on an all-interactive dashboard (like Teyvat Strategist's 3 tabs), a single lightweight runtime (Svelte 5 or Solid) has comparable client weight to an Astro page where all visible widgets are hydrated islands—without island duplication/glue overhead.
+- **Local Dev Startup & HMR**:
+  - All four run on Vite, using Rolldown-powered dependency pre-bundling and native ESM HMR ([Vite Features](https://vite.dev/guide/features.html)). Note that `@hono/vite-dev-server` triggers a `full-reload` when SSR/backend modules change while preserving fast HMR for client modules ([`@hono/vite-dev-server`](https://github.com/honojs/vite-plugins/tree/main/packages/dev-server)).
+
+---
+
+### 2.4 Local Node / Bun Server vs. Optional Personal Edge Deployment
+
+| Stack | Local Node.js | Local Bun | Optional Personal Edge (Cloudflare Workers) |
+| :--- | :--- | :--- | :--- |
+| **Astro** | [`@astrojs/node`](https://docs.astro.build/en/guides/integrations-guide/node/) (`mode: 'standalone'` or `'middleware'`) | Supported via `bun run dev` / `bun run build` and Node-compatible entrypoints ([Astro Bun Recipe](https://docs.astro.build/en/recipes/bun/)) | [`@astrojs/cloudflare`](https://docs.astro.build/en/guides/integrations-guide/cloudflare/) powered by `@cloudflare/vite-plugin` |
+| **SvelteKit** | [`@sveltejs/adapter-node`](https://svelte.dev/docs/kit/adapter-node) (`node --env-file=.env build`) | First-class [`@sveltejs/adapter-bun`](https://svelte.dev/docs/kit/adapter-bun) using `Bun.serve` & `Bun.file` (requires Bun 1.4+, `bun run --bun build`) | [`@sveltejs/adapter-cloudflare`](https://svelte.dev/docs/kit/adapter-cloudflare) targeting Cloudflare Workers Static Assets |
+| **SolidStart v2** | Nitro v3 `node_server` preset (`nitro/vite`) ([SolidStart Vite Config](https://docs.solidjs.com/solid-start/v2/reference/entrypoints/vite-config)) | Nitro v3 supports `bun` runtime preset ([Nitro/SolidStart Config](https://docs.solidjs.com/solid-start/v1/reference/config/define-config)) | `@cloudflare/vite-plugin` with `viteEnvironment: { name: "ssr" }` ([Deployment Plugins](https://docs.solidjs.com/solid-start/v2/guides/deployment-plugins)) |
+| **Vite + Hono** | [`@hono/node-server`](https://hono.dev/docs/getting-started/nodejs) (`serve(app)`) + static middleware | Native [`Bun.serve`](https://hono.dev/docs/getting-started/bun) (`bun run --hot`) + `@hono/bun` `serveStatic` | Native Workers `export default app` + [`@cloudflare/vite-plugin`](https://hono.dev/docs/getting-started/cloudflare-workers-vite) |
+
+**Edge Caveat for Teyvat Strategist's Enka.Network TTL Cache:**  
+Currently, `src/lib/enka.ts` uses an **in-memory TTL cache** (`uidCache` honoring `data.ttl` with a 60s minimum, plus a 12-hour `metadataCache`). On a long-lived local Node or Bun process, in-memory `Map` caching works out of the box. On serverless/edge runtimes like Cloudflare Workers, isolate lifetimes are ephemeral, so moving to personal edge hosting later would require swapping the cache adapter behind the endpoint to Cloudflare Cache API / KV (an advantage of keeping the domain engines decoupled behind a thin proxy).
+
+---
+
+## 3. Fit Assessment for Teyvat Strategist
+
+1. **Porting Pure TypeScript Domain Engines (`BuildEngine`, `CoachEngine`, `DirectivesEngine`, `ProfileStore`)**:
+   - All four frameworks run on Vite + TypeScript and allow importing pure TS modules directly into both client components and server routes.
+   - **Vite + Hono** and **SvelteKit (`ssr = false`)** keep the cleanest boundary for `ProfileStore` (`IndexedDB`/`localStorage` + JSON export/import) because there is no server-rendered component tree trying to read browser storage during SSR.
+2. **Decision Summary**:
+   - **Choose SvelteKit (`ssr = false` in root `+layout.ts`)** if you want an integrated, batteries-included full-stack framework with zero-config file routing, built-in `*.server.ts` secret-leak protection, native `.svelte.ts` rune reactivity across all tabs, and official `adapter-node` / `adapter-bun` / `adapter-cloudflare` targets.
+   - **Choose Vite + Hono (with SolidJS or Svelte 5 SPA)** if you want minimal magic, zero meta-framework coupling, end-to-end `hc<AppType>` RPC + `streamSSE` for Gemini, and a single Web-Standard `Hono` server that runs identically on Node, Bun, and Cloudflare Workers.
+   - **Avoid Astro as the primary shell unless you intentionally commit to a multi-page content layout** or wrap the entire app in a single `client:only` island—otherwise cross-tab persistent `IndexedDB` state and shared party context fight Astro's MPA-first islands model.
+   - **Treat SolidStart v2 as secondary to Vite + Hono** if you pick SolidJS: since Teyvat Strategist needs only 3–4 stateless proxy/streaming endpoints and no SSR HTML streaming or `"use server"` RPC serialization, Vite + Solid + Hono gives the same Solid reactivity with less build/adapter complexity.
